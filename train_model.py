@@ -39,10 +39,12 @@ MODEL_KINDS = ["GlobalAvgPool", "Conv1D", "LSTM", "GRU", "BiLSTM"]
 # --------------------------------------------------------------------------- #
 
 ### MODEL HISTORY ###
+#üres, hiányos oszlopokat droppoljuk
 def prepare_history(df, first_week=None):
     """Tisztítás + heti sorszám (w) a teljes időtengelyen. Visszaadja: (df, first_week)."""
     df = df.dropna(subset=PRICE_COLS).copy()          # hiányzó ár nem 0, hanem ismeretlen
     df["week_start"] = pd.to_datetime(df["week_start"])
+
     if first_week is None:
         first_week = df["week_start"].min()
     first_week = pd.Timestamp(first_week)
@@ -50,7 +52,7 @@ def prepare_history(df, first_week=None):
     df = df.sort_values(["model_id", "w"]).reset_index(drop=True)
     return df, first_week
 
-
+#Hézeagmentes heti idősorokká alakítjuk
 def price_series(g):
     """Egy modell heti ára (nyers USD), a kis lyukak kitöltve. Visszaadja: (tömb (T,2), kezdő w)."""
     g = g.set_index("w")
@@ -58,7 +60,7 @@ def price_series(g):
     full = full.ffill(limit=FFILL_LIMIT)
     return full.values.astype(float), int(g.index.min())
 
-
+#logaritmikus sávokba bontjuk a a számokat
 def to_tokens(prices):
     """Ár -> ársáv-token (0 = 0 Ft; 1..N_BINS-1 = log-sávok). Bármilyen alakú tömbre működik."""
     p = np.asarray(prices, dtype=float)
@@ -67,19 +69,25 @@ def to_tokens(prices):
     return np.where(p <= 0, 0, b)
 
 
+#kiegyenesíti a 12*2-es múltbéli mátrixot mert a Conv1D LSTM stb egy egydimenziós
+#inputot várnak
 def interleave(tok_window):
     """(WINDOW, 2) tokenek -> (2*WINDOW,) sorozat: in0, out0, in1, out1, ... (az output tokenek +N_BINS)."""
     return (tok_window + np.array([0, N_BINS])).reshape(-1)
+    #reshape (-1) = számold ki magad a hosszt
 
 
+#Ebből lesznek a tanítópéldák
 def build_windows(df):
     """Minták: az utolsó WINDOW hét tokenjei -> a HORIZON héttel későbbi ár változása (regressziós cél)."""
-    X, Y, Wt, last_p, true_p = [], [], [], [], []
-    for _, g in df.groupby("model_id"):
-        prices, start = price_series(g)
-        valid = ~np.isnan(prices).any(axis=1)
-        prices = np.nan_to_num(prices)
-        toks = to_tokens(prices)
+    X, Y, Wt, last_p, true_p = [], [], [], [], [] #kimeneti listák
+
+    for _, g in df.groupby("model_id"): #fontos hogy modellenként dolgozzunk,
+        #különben összekeverednének az eredmények
+        prices, start = price_series(g)#start = első hét globális sorszáma
+        valid = ~np.isnan(prices).any(axis=1)#Van-e a sorban NaN?
+        prices = np.nan_to_num(prices) #nan -> 0
+        toks = to_tokens(prices) #ársáv token konverzió
         for t in range(WINDOW - 1, len(prices) - HORIZON):
             if not valid[t - WINDOW + 1:t + 1].all() or not valid[t + HORIZON]:
                 continue
